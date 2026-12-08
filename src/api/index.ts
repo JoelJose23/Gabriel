@@ -14,6 +14,10 @@ import type {
 } from '../types/api';
 import type { TelemetrySnapshot } from '../types/telemetry';
 
+// --- storage ---------------------------------------------------------------
+
+export * from './storage';
+
 // --- telemetry -------------------------------------------------------------
 
 export function getTelemetry(signal?: AbortSignal): Promise<TelemetrySnapshot> {

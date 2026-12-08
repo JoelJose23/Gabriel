@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Mic,
   Play,
@@ -11,14 +11,24 @@ import {
   Volume2,
   Loader2,
   AlertCircle,
+  Trash2,
 } from 'lucide-react';
+import { StoragePathBar } from '../components/shared/StoragePathBar';
 import { ModelBadge } from '../components/shared';
 import { Select } from '../components/shared/Select';
-import { listModels, synthesizeSpeech } from '../api';
+import {
+  deleteTtsArtifact,
+  getStoragePaths,
+  listModels,
+  listTtsArtifacts,
+  resolveStorageUrl,
+  synthesizeSpeech,
+  updateStoragePaths,
+} from '../api';
 
 /** Voice presets accepted by the engine. Sherpa-ONNX maps each name to a
- * speaker ID (`alloy`→0, `nova`→1, …); Kokoro-ONNX model folders accept the
- * `af_`/`am_`/`bf_` IDs directly and single-speaker Piper models ignore it. */
+- speaker ID (`alloy`→0, `nova`→1, …); Kokoro-ONNX model folders accept the
+- `af_`/`am_`/`bf_` IDs directly and single-speaker Piper models ignore it. */
 const voicePresets = [
   { id: 'af_sarah', name: 'Sarah (US Female)', lang: 'en-US' },
   { id: 'am_adam', name: 'Adam (US Male)', lang: 'en-US' },
@@ -37,6 +47,7 @@ interface SynthesisItem {
 export const Voice: FC = () => {
   const [ttsModels, setTtsModels] = useState<Array<{ id: string; vramBytes: number }>>([]);
   const [selectedModel, setSelectedModel] = useState('');
+  const [ttsDir, setTtsDir] = useState('');
   const [text, setText] = useState('');
   const [selectedPreset, setSelectedPreset] = useState('af_sarah');
   const [speed, setSpeed] = useState(1.0);
@@ -50,6 +61,51 @@ export const Voice: FC = () => {
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const loadAndPlay = useCallback((url: string, autoplay = true) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    setCurrentUrl(url);
+    if (audio.src !== url) {
+      audio.src = url;
+      audio.load();
+      setCurrentTime(0);
+    }
+    if (autoplay) {
+      audio
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(err => {
+          console.error('Playback failed:', err);
+          setIsPlaying(false);
+        });
+    }
+  }, []);
+
+  const refreshTtsStorage = useCallback(
+    async (autoplayNewest = false) => {
+      try {
+        const [paths, items] = await Promise.all([
+          getStoragePaths(),
+          listTtsArtifacts(),
+        ]);
+        setTtsDir(paths.tts_dir);
+        const mapped = items.map(item => ({
+          id: item.id,
+          text: item.text,
+          url: resolveStorageUrl(item.url),
+          timestamp: item.created_at * 1000,
+        }));
+        setHistory(mapped);
+        if (mapped.length > 0 && (autoplayNewest || !audioRef.current?.src)) {
+          loadAndPlay(mapped[0].url, autoplayNewest);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadAndPlay],
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -69,6 +125,10 @@ export const Voice: FC = () => {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    void refreshTtsStorage(false);
+  }, [refreshTtsStorage]);
 
   // Keep the <audio> element in sync with the selected URL.
   useEffect(() => {
@@ -105,24 +165,6 @@ export const Voice: FC = () => {
     return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
-  const loadAndPlay = (url: string) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (currentUrl !== url) {
-      setCurrentUrl(url);
-      audio.src = url;
-      audio.currentTime = 0;
-      setCurrentTime(0);
-    }
-    audio
-      .play()
-      .then(() => setIsPlaying(true))
-      .catch(err => {
-        console.error('Playback failed:', err);
-        setIsPlaying(false);
-      });
-  };
-
   const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio || !audio.src) return;
@@ -151,21 +193,13 @@ export const Voice: FC = () => {
     setIsGenerating(true);
     setError(null);
     try {
-      const blob = await synthesizeSpeech({
+      await synthesizeSpeech({
         model: selectedModel,
         input: trimmed,
         voice: selectedPreset,
         speed,
       });
-      const url = URL.createObjectURL(blob);
-      const item: SynthesisItem = {
-        id: `${Date.now()}`,
-        text: trimmed,
-        url,
-        timestamp: Date.now(),
-      };
-      setHistory(prev => [item, ...prev].slice(0, 20));
-      loadAndPlay(url);
+      await refreshTtsStorage(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       console.error('Speech synthesis failed:', err);
@@ -174,11 +208,30 @@ export const Voice: FC = () => {
     }
   };
 
+  const handleDelete = async (item: SynthesisItem) => {
+    setError(null);
+    try {
+      await deleteTtsArtifact(item.id);
+      if (currentUrl === item.url && audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
+        setIsPlaying(false);
+        setCurrentUrl(null);
+        setCurrentTime(0);
+        setDuration(0);
+      }
+      await refreshTtsStorage(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleDownload = () => {
     if (!currentUrl) return;
     const a = document.createElement('a');
     a.href = currentUrl;
-    a.download = `gabriel-speech-${Date.now()}.wav`;
+    a.download = currentUrl.split('/').pop() || `gabriel-speech-${Date.now()}.wav`;
     a.click();
   };
 
@@ -194,7 +247,7 @@ export const Voice: FC = () => {
 
       {/* Top Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 glass-panel aurora-glass p-3">
-        <div className="flex items-center gap-3 flex-1 min-w-[280px]">
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
           <Select
             options={
               ttsModels.length > 0
@@ -211,6 +264,16 @@ export const Voice: FC = () => {
             value={selectedPreset}
             onChange={setSelectedPreset}
             className="w-56"
+          />
+
+          <StoragePathBar
+            label="TTS"
+            currentPath={ttsDir}
+            onSavePath={async (newPath) => {
+              const res = await updateStoragePaths({ tts_dir: newPath });
+              setTtsDir(res.tts_dir);
+              await refreshTtsStorage(false);
+            }}
           />
 
           {error && (
@@ -236,14 +299,15 @@ export const Voice: FC = () => {
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSynthesize();
+                  if (e.key === 'Enter') void handleSynthesize();
                 }}
               />
               <span className="text-[11px] text-text-secondary font-mono shrink-0 hidden sm:inline mr-1">
                 {text.length} chars
               </span>
               <button
-                onClick={handleSynthesize}
+                type="button"
+                onClick={() => void handleSynthesize()}
                 className="btn-primary py-2 px-4 flex items-center gap-2 text-xs font-semibold shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 disabled={!text.trim() || isGenerating || !selectedModel}
               >
@@ -316,6 +380,7 @@ export const Voice: FC = () => {
             <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between gap-3">
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
+                  type="button"
                   onClick={() => seekTo(currentTime - 5)}
                   className="p-1.5 rounded-full text-text-secondary hover:text-text-primary hover:bg-[var(--color-hover)] transition-colors cursor-pointer"
                   aria-label="Back 5 seconds"
@@ -324,6 +389,7 @@ export const Voice: FC = () => {
                   <SkipBack size={16} />
                 </button>
                 <button
+                  type="button"
                   onClick={togglePlay}
                   className="w-9 h-9 rounded-full bg-primary text-white flex items-center justify-center hover:opacity-90 transition-opacity cursor-pointer shrink-0 shadow-xs disabled:opacity-40"
                   aria-label={isPlaying ? 'Pause' : 'Play'}
@@ -332,6 +398,7 @@ export const Voice: FC = () => {
                   {isPlaying ? <Pause size={16} /> : <Play size={16} className="ml-0.5" />}
                 </button>
                 <button
+                  type="button"
                   onClick={() => seekTo(currentTime + 5)}
                   className="p-1.5 rounded-full text-text-secondary hover:text-text-primary hover:bg-[var(--color-hover)] transition-colors cursor-pointer"
                   aria-label="Forward 5 seconds"
@@ -357,6 +424,7 @@ export const Voice: FC = () => {
               </div>
 
               <button
+                type="button"
                 onClick={handleDownload}
                 disabled={!currentUrl}
                 className="p-1.5 rounded-full text-text-secondary hover:text-text-primary hover:bg-[var(--color-hover)] transition-colors cursor-pointer ml-1 disabled:opacity-40"
@@ -372,13 +440,14 @@ export const Voice: FC = () => {
           <div className="glass-panel aurora-glass p-4 space-y-3">
             <h3 className="font-bold text-xs text-text-primary">Recent Synthesis History</h3>
             {history.length === 0 ? (
-              <div className="text-xs text-text-secondary">Nothing synthesized yet this session.</div>
+              <div className="text-xs text-text-secondary">Nothing synthesized yet.</div>
             ) : (
               <div className="space-y-2">
                 {history.map(item => (
                   <div key={item.id} className="flex items-center gap-3 p-2.5 rounded-xl bg-[var(--color-hover)] transition-colors">
                     <button
-                      onClick={() => loadAndPlay(item.url)}
+                      type="button"
+                      onClick={() => loadAndPlay(item.url, true)}
                       className="w-7 h-7 rounded-full bg-[var(--color-hover)] text-text-secondary flex items-center justify-center hover:bg-[var(--color-active)] transition-colors shrink-0 cursor-pointer"
                       aria-label="Play"
                     >
@@ -392,12 +461,21 @@ export const Voice: FC = () => {
                     </div>
                     <a
                       href={item.url}
-                      download={`gabriel-speech-${item.id}.wav`}
+                      download={`${item.id}.wav`}
                       className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary transition-colors shrink-0"
                       title="Download"
                     >
                       <Download size={13} />
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(item)}
+                      className="p-1.5 rounded-lg text-text-secondary hover:text-danger transition-colors shrink-0 cursor-pointer"
+                      aria-label="Delete"
+                      title="Delete"
+                    >
+                      <Trash2 size={13} />
+                    </button>
                   </div>
                 ))}
               </div>
@@ -452,6 +530,7 @@ export const Voice: FC = () => {
               {voicePresets.map(preset => (
                 <button
                   key={preset.id}
+                  type="button"
                   onClick={() => setSelectedPreset(preset.id)}
                   className={`w-full flex items-center justify-between p-2 rounded-xl transition-all cursor-pointer text-left ${
                     selectedPreset === preset.id

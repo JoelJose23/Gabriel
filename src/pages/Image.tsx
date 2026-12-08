@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Image as ImageIcon,
   Download,
@@ -8,13 +8,23 @@ import {
   Sliders,
   Loader2,
   AlertCircle,
+  Trash2,
 } from 'lucide-react';
 import { ModelBadge } from '../components/shared';
+import { StoragePathBar } from '../components/shared/StoragePathBar';
 import { Select } from '../components/shared/Select';
-import { generateImage, listModels } from '../api';
+import {
+  deleteImageArtifact,
+  generateImage,
+  getStoragePaths,
+  listImageArtifacts,
+  listModels,
+  resolveStorageUrl,
+  updateStoragePaths,
+} from '../api';
 
 const aspectRatios = ['1:1', '16:9', '9:16', '4:3', '3:4'] as const;
-type AspectRatio = typeof aspectRatios[number];
+type AspectRatio = (typeof aspectRatios)[number];
 
 /** Map the aspect ratio to pixel dimensions accepted by POST /v1/images/generations. */
 const sizeFor = (ratio: AspectRatio): string =>
@@ -30,19 +40,44 @@ interface GalleryImage {
   id: string;
   url: string;
   prompt: string;
-  size: string;
   timestamp: number;
 }
 
 export const Image: FC = () => {
   const [imageModels, setImageModels] = useState<Array<{ id: string; vramBytes: number; inUse: boolean }>>([]);
   const [selectedModel, setSelectedModel] = useState('');
+  const [imageDir, setImageDir] = useState('');
   const [prompt, setPrompt] = useState('');
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('1:1');
   const [count, setCount] = useState(1);
   const [gallery, setGallery] = useState<GalleryImage[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const refreshImageStorage = useCallback(async (selectNewest = false) => {
+    try {
+      const [paths, items] = await Promise.all([
+        getStoragePaths(),
+        listImageArtifacts(),
+      ]);
+      setImageDir(paths.image_dir);
+      const mapped: GalleryImage[] = items.map(item => ({
+        id: item.id,
+        url: resolveStorageUrl(item.url),
+        prompt: item.prompt,
+        timestamp: item.created_at * 1000,
+      }));
+      setGallery(mapped);
+      setActiveId(prev => {
+        if (selectNewest) return mapped[0]?.id ?? null;
+        if (prev && mapped.some(g => g.id === prev)) return prev;
+        return mapped[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -67,7 +102,12 @@ export const Image: FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    void refreshImageStorage(false);
+  }, [refreshImageStorage]);
+
   const selected = imageModels.find(m => m.id === selectedModel);
+  const activeImage = gallery.find(g => g.id === activeId) ?? gallery[0] ?? null;
 
   const handleGenerate = async () => {
     const trimmed = prompt.trim();
@@ -75,20 +115,13 @@ export const Image: FC = () => {
     setIsGenerating(true);
     setError(null);
     try {
-      const res = await generateImage({
+      await generateImage({
         prompt: trimmed,
         model: selectedModel,
         n: count,
         size: sizeFor(aspectRatio),
       });
-      const additions: GalleryImage[] = res.data.map((d, i) => ({
-        id: `${Date.now()}-${i}`,
-        url: `data:image/png;base64,${d.b64_json}`,
-        prompt: trimmed,
-        size: sizeFor(aspectRatio),
-        timestamp: Date.now(),
-      }));
-      setGallery(prev => [...additions, ...prev]);
+      await refreshImageStorage(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       console.error('Image generation failed:', err);
@@ -97,16 +130,25 @@ export const Image: FC = () => {
     }
   };
 
-  const handleRegenerate = (gen: GalleryImage) => {
+  const handleDelete = async (id: string) => {
+    setError(null);
+    try {
+      await deleteImageArtifact(id);
+      await refreshImageStorage(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleReusePrompt = (gen: GalleryImage) => {
     setPrompt(gen.prompt);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
-    <div className="flex flex-col h-full max-w-6xl mx-auto space-y-4 text-text-primary select-none min-h-[540px]">
+    <div className="flex flex-col h-full max-w-6xl mx-auto space-y-4 text-text-primary select-none overflow-hidden">
       {/* Top Header Shelf */}
       <div className="flex flex-wrap items-center justify-between gap-3 glass-panel aurora-glass p-3">
-        <div className="flex items-center gap-3 flex-1 min-w-[240px]">
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
           <Select
             options={
               imageModels.length > 0
@@ -116,6 +158,15 @@ export const Image: FC = () => {
             value={selectedModel}
             onChange={setSelectedModel}
             className="w-56"
+          />
+          <StoragePathBar
+            label="Images"
+            currentPath={imageDir}
+            onSavePath={async (newPath) => {
+              const res = await updateStoragePaths({ image_dir: newPath });
+              setImageDir(res.image_dir);
+              await refreshImageStorage(false);
+            }}
           />
           {error && (
             <div className="flex items-center gap-1.5 text-xs text-danger font-semibold truncate max-w-[420px]" title={error}>
@@ -128,11 +179,10 @@ export const Image: FC = () => {
 
       {/* Main Canvas & Settings */}
       <div className="flex-1 flex gap-4 min-h-0 overflow-hidden">
-        {/* Left Column: Canvas & Prompt (Flex column filling height) */}
+        {/* Left Column: Single-Image Stage & Prompt */}
         <div className="flex-1 flex flex-col gap-4 h-full min-h-0 overflow-hidden">
-          {/* Grid Canvas */}
-          <div className="glass-panel aurora-glass p-4 flex-1 min-h-0 overflow-y-auto">
-            {gallery.length === 0 ? (
+          <div className="glass-panel aurora-glass p-4 flex-1 min-h-0 overflow-hidden flex items-center justify-center">
+            {!activeImage ? (
               <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center text-text-secondary space-y-3">
                 <div className="w-12 h-12 rounded-full bg-[var(--color-secondary-bg)] text-secondary flex items-center justify-center">
                   <ImageIcon size={24} />
@@ -144,36 +194,45 @@ export const Image: FC = () => {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 h-full">
-                {gallery.slice(0, 8).map((gen) => (
-                  <div
-                    key={gen.id}
-                    className="relative aspect-square rounded-2xl overflow-hidden glass-panel group border border-[var(--color-border)] shadow-xs"
+              <div className="relative w-full h-full rounded-2xl overflow-hidden bg-black/20 border border-[var(--color-border)] flex items-center justify-center group">
+                <img
+                  src={activeImage.url}
+                  alt={activeImage.prompt}
+                  className="w-full h-full object-contain"
+                />
+
+                <div className="absolute top-3 right-3 z-10 flex gap-1.5">
+                  <a
+                    href={activeImage.url}
+                    download={`${activeImage.id}.png`}
+                    className="p-1.5 rounded-full glass-pill text-text-primary hover:bg-white transition-colors cursor-pointer"
+                    aria-label="Download"
                   >
-                    <img src={gen.url} alt={gen.prompt} className="absolute inset-0 w-full h-full object-cover" />
-                    <div className="absolute top-2.5 right-2.5 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <a
-                        href={gen.url}
-                        download={`gabriel-${gen.id}.png`}
-                        className="p-1.5 rounded-full glass-pill text-text-primary hover:bg-white transition-colors cursor-pointer"
-                        aria-label="Download"
-                      >
-                        <Download size={13} strokeWidth={2} />
-                      </a>
-                      <button
-                        onClick={() => handleRegenerate(gen)}
-                        className="p-1.5 rounded-full glass-pill text-text-primary hover:bg-white transition-colors cursor-pointer"
-                        aria-label="Reuse prompt"
-                        title="Reuse this prompt"
-                      >
-                        <RotateCcw size={13} strokeWidth={2} />
-                      </button>
-                    </div>
-                    <div className="absolute bottom-2.5 left-2.5 right-2.5 text-[11px] text-white font-semibold truncate drop-shadow-md">
-                      {gen.prompt}
-                    </div>
-                  </div>
-                ))}
+                    <Download size={13} strokeWidth={2} />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleReusePrompt(activeImage)}
+                    className="p-1.5 rounded-full glass-pill text-text-primary hover:bg-white transition-colors cursor-pointer"
+                    aria-label="Reuse prompt"
+                    title="Reuse this prompt"
+                  >
+                    <RotateCcw size={13} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(activeImage.id)}
+                    className="p-1.5 rounded-full glass-pill text-text-primary hover:text-danger hover:bg-white transition-colors cursor-pointer"
+                    aria-label="Delete"
+                    title="Delete image"
+                  >
+                    <Trash2 size={13} strokeWidth={2} />
+                  </button>
+                </div>
+
+                <div className="absolute bottom-3 left-3 right-3 z-10 text-[11px] text-white font-semibold truncate drop-shadow-md">
+                  {activeImage.prompt}
+                </div>
               </div>
             )}
           </div>
@@ -197,6 +256,7 @@ export const Image: FC = () => {
                 {aspectRatios.map(ratio => (
                   <button
                     key={ratio}
+                    type="button"
                     onClick={() => setAspectRatio(ratio)}
                     className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer ${
                       aspectRatio === ratio
@@ -211,6 +271,7 @@ export const Image: FC = () => {
             </div>
 
             <button
+              type="button"
               onClick={handleGenerate}
               disabled={isGenerating || !prompt.trim() || !selectedModel}
               className="w-full btn-primary py-2.5 flex items-center justify-center gap-2 text-xs font-semibold shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
@@ -283,26 +344,31 @@ export const Image: FC = () => {
             </div>
           </div>
 
-          {/* Recent History Chips */}
+          {/* Recent History Switcher */}
           <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
-            <div className="font-bold text-text-primary">Recent History</div>
+            <div className="font-bold text-text-primary">Recent History ({gallery.length})</div>
             {gallery.length === 0 ? (
               <div className="text-text-secondary">Nothing generated yet.</div>
             ) : (
-              <div className="flex flex-wrap gap-3">
-                {gallery.slice(0, 4).map(gen => (
-                  <button
-                    key={gen.id}
-                    onClick={() => handleRegenerate(gen)}
-                    title={gen.prompt}
-                    className="w-16 h-16 rounded-xl aspect-square overflow-hidden relative glass-panel group border border-[var(--color-border)] shrink-0 shadow-xs cursor-pointer"
-                  >
-                    <img src={gen.url} alt={gen.prompt} className="absolute inset-0 w-full h-full object-cover" />
-                    <div className="absolute inset-0 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 bg-black/30 transition-opacity">
-                      <ImageIcon size={16} strokeWidth={1.5} />
-                    </div>
-                  </button>
-                ))}
+              <div className="flex flex-wrap gap-2.5">
+                {gallery.map(gen => {
+                  const isCurrent = activeImage?.id === gen.id;
+                  return (
+                    <button
+                      key={gen.id}
+                      type="button"
+                      onClick={() => setActiveId(gen.id)}
+                      title={gen.prompt}
+                      className={`w-14 h-14 rounded-xl aspect-square overflow-hidden relative glass-panel group border shrink-0 shadow-xs cursor-pointer transition-all ${
+                        isCurrent
+                          ? 'ring-2 ring-primary border-primary'
+                          : 'border-[var(--color-border)] opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img src={gen.url} alt={gen.prompt} className="absolute inset-0 w-full h-full object-cover" />
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

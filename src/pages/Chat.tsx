@@ -16,19 +16,21 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  StatusDot,
+  StatusDot
 } from '../components/shared';
+import { StoragePathBar } from '../components/shared/StoragePathBar';
 import { Select } from '../components/shared/Select';
 import { useCardSpotlight } from '../hooks/useCardSpotlight';
-import { listModels, streamChatCompletion } from '../api';
 import {
-  createSession,
-  deleteSession,
-  getSession,
-  listSessions,
-  saveSession,
-  titleFromMessages,
-} from '../lib/sessions';
+  deleteLlmBlob,
+  getStoragePaths,
+  listLlmBlobs,
+  listModels,
+  saveLlmBlob,
+  streamChatCompletion,
+  updateStoragePaths,
+} from '../api';
+import { titleFromMessages } from '../lib/sessions';
 import type { StoredSession } from '../types/api';
 
 const TEMPERATURE = 0.7;
@@ -50,6 +52,7 @@ export const Chat: FC = () => {
 
   const [llmModels, setLlmModels] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedModel, setSelectedModel] = useState('');
+  const [llmDir, setLlmDir] = useState('');
   const [messages, setMessages] = useState<UiMessage[]>(() => {
     if (initialMsgFromHome) {
       return [
@@ -68,12 +71,25 @@ export const Chat: FC = () => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [showInfoSidebar, setShowInfoSidebar] = useState(true);
   const [activeTab, setActiveTab] = useState<'info' | 'history'>('info');
-  const [historyList, setHistoryList] = useState<StoredSession[]>(() => listSessions());
+  const [historyList, setHistoryList] = useState<StoredSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [genStats, setGenStats] = useState<{ speed: number; latency: number } | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const { ref: infoCardRef, onPointerMove: onInfoCardPointerMove } = useCardSpotlight();
+
+  const refreshChatStorage = useCallback(async () => {
+    try {
+      const [paths, sessions] = await Promise.all([
+        getStoragePaths(),
+        listLlmBlobs(),
+      ]);
+      setLlmDir(paths.llm_dir);
+      setHistoryList(sessions);
+    } catch (err) {
+      console.error('Failed to load chat storage:', err);
+    }
+  }, []);
 
   // Load the real catalog of registered LLMs from the engine.
   useEffect(() => {
@@ -95,22 +111,37 @@ export const Chat: FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    void refreshChatStorage();
+  }, [refreshChatStorage]);
+
   const persistMessages = useCallback(
-    (finalMessages: UiMessage[], model: string, existingId?: string | null) => {
+    async (finalMessages: UiMessage[], model: string, existingId?: string | null) => {
       if (finalMessages.length === 0) return;
       const chatMessages = finalMessages.map(({ role, content }) => ({ role, content }));
       const title = titleFromMessages(chatMessages);
-      const id = existingId ?? sessionId;
-      if (id && getSession(id)) {
-        saveSession({ ...getSession(id)!, messages: chatMessages, model, title });
-      } else {
-        const session = createSession(model, title);
-        saveSession({ ...session, messages: chatMessages, model, title });
-        setSessionId(session.id);
+      const now = Date.now();
+      const id = existingId ?? sessionId ?? `sess_${Math.floor(now / 1000)}_${Math.random().toString(36).slice(2, 8)}`;
+      const existing = historyList.find(s => s.id === id);
+
+      const session: StoredSession = {
+        id,
+        title,
+        model,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        messages: chatMessages,
+      };
+
+      setSessionId(id);
+      try {
+        await saveLlmBlob(session);
+        await refreshChatStorage();
+      } catch (err) {
+        console.error('Failed to persist chat session:', err);
       }
-      setHistoryList(listSessions());
     },
-    [sessionId],
+    [historyList, refreshChatStorage, sessionId],
   );
 
   const handleNewChat = useCallback(() => {
@@ -231,7 +262,10 @@ export const Chat: FC = () => {
       }
     } finally {
       assistantMsg.content = content;
-      persistMessages(finalMessages.map(m => (m.id === assistantId ? { ...m, content } : m)), selectedModel);
+      void persistMessages(
+        finalMessages.map(m => (m.id === assistantId ? { ...m, content } : m)),
+        selectedModel,
+      );
       setIsGenerating(false);
       abortControllerRef.current = null;
     }
@@ -260,11 +294,15 @@ export const Chat: FC = () => {
     setGenStats(null);
   };
 
-  const handleDeleteSession = (e: React.MouseEvent, id: string) => {
+  const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    deleteSession(id);
-    setHistoryList(listSessions());
-    if (sessionId === id) handleNewChat();
+    try {
+      await deleteLlmBlob(id);
+      await refreshChatStorage();
+      if (sessionId === id) handleNewChat();
+    } catch (err) {
+      console.error('Failed to delete chat session:', err);
+    }
   };
 
   const handleExport = () => {
@@ -294,15 +332,24 @@ export const Chat: FC = () => {
   return (
     <div className="flex flex-col h-full max-w-6xl mx-auto space-y-4 text-text-primary">
       {/* Top Header Bar */}
-      <div className="flex items-center justify-between gap-3 glass-panel aurora-glass p-3">
-        {/* Left: Model Selector */}
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 glass-panel aurora-glass p-3">
+        {/* Left: Model Selector & Folder Path */}
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <Select
             options={modelOptions}
             value={selectedModel}
             onChange={setSelectedModel}
             className="w-64"
-            icon={<StatusDot status={selectedModel ? 'running' : 'error'} size={6} />}
+            icon={<StatusDot status={selectedModel ? 'running' : 'idle'} size={6} />}
+          />
+          <StoragePathBar
+            label="Chats"
+            currentPath={llmDir}
+            onSavePath={async (newPath) => {
+              const res = await updateStoragePaths({ llm_dir: newPath });
+              setLlmDir(res.llm_dir);
+              await refreshChatStorage();
+            }}
           />
         </div>
 
@@ -535,9 +582,9 @@ export const Chat: FC = () => {
                     <span
                       role="button"
                       tabIndex={0}
-                      onClick={(e) => handleDeleteSession(e, conv.id)}
+                      onClick={(e) => void handleDeleteSession(e, conv.id)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleDeleteSession(e as unknown as React.MouseEvent, conv.id);
+                        if (e.key === 'Enter') void handleDeleteSession(e as unknown as React.MouseEvent, conv.id);
                       }}
                       className="p-1 rounded-lg text-text-secondary opacity-0 group-hover:opacity-100 hover:text-danger hover:bg-[var(--color-card)] transition-all shrink-0 cursor-pointer"
                       title="Delete conversation"

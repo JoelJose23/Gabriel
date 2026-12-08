@@ -319,25 +319,25 @@ bun run dev
 bun run tauri dev
 
 # Fast type-check of backend workspace
-cargo check[cite: 1]
+cargo check
 
 # Launch full desktop shell via Cargo (same effect as `bun run tauri dev`)
-cargo tauri dev[cite: 1]
+cargo tauri dev
 
 # Run standalone backend server with deterministic stubs (No GPU needed)
-cargo run --example smoke_server[cite: 1]
+cargo run --example smoke_server
 
 # Run real multimodal pipeline (Requires CUDA + tts-sherpa + local TTS model)
-cargo run --example real_showcase --features tts-sherpa[cite: 1]
+cargo run --example real_showcase --features tts-sherpa
 
 # Run full default test suite (Stubs, zero GPU required)
-cargo test[cite: 1]
+cargo test
 
 # Run clippy (Zero-warning policy)
-cargo clippy --all-targets[cite: 1]
+cargo clippy --all-targets
 
 # Compile production release build
-cargo build --release[cite: 1]
+cargo build --release
 
 ```
 
