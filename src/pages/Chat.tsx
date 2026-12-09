@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Plus,
   History,
-  Download,
   ArrowRight,
   Mic,
   Info,
@@ -305,25 +304,6 @@ export const Chat: FC = () => {
     }
   };
 
-  const handleExport = () => {
-    const data = JSON.stringify(
-      {
-        model: selectedModel,
-        exported_at: new Date().toISOString(),
-        messages: messages.map(({ role, content }) => ({ role, content })),
-      },
-      null,
-      2,
-    );
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `gabriel-chat-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const modelOptions =
     llmModels.length > 0
       ? llmModels.map(m => ({ value: m.id, label: m.name }))
@@ -376,16 +356,6 @@ export const Chat: FC = () => {
             aria-label="History"
           >
             <History size={18} strokeWidth={2} />
-          </button>
-
-          <button
-            onClick={handleExport}
-            disabled={messages.length === 0}
-            className="p-2.5 rounded-xl text-text-secondary hover:bg-[var(--color-hover)] hover:text-text-primary disabled:opacity-40 disabled:hover:bg-transparent active:scale-90 transition-all cursor-pointer"
-            title="Export conversation as JSON"
-            aria-label="Export"
-          >
-            <Download size={18} strokeWidth={2} />
           </button>
 
           <button

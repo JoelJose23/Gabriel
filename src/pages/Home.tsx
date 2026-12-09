@@ -18,7 +18,7 @@ import {
   ModelBadge,
 } from '../components/shared';
 import { TopSearchBar } from '../components/layout/TopSearchBar';
-import { quickActions, user } from '../data/mockData';
+import { quickActions } from '../data/mockData';
 import { listModels, loadModel, offloadModel, getHealth } from '../api';
 import type { HealthResponse, ModelKind, ModelListEntry } from '../types/api';
 import { useTelemetry } from '../hooks/useTelemetry';
@@ -139,7 +139,7 @@ export const Home: FC = () => {
       >
         <div className="relative z-10">
           <h1 className="text-2xl md:text-3xl font-bold text-text-primary mb-2 tracking-tight">
-            {getGreeting()}, {user.name.split(' ')[0]}.
+            {getGreeting()}.
           </h1>
           <p className="text-sm md:text-base text-text-secondary font-medium">
             {health
