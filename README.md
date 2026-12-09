@@ -1,32 +1,42 @@
-# Gabriel – Local AI Studio & Engine
+# Gabriel — Local AI Studio & Multimodal Inference Engine
 
-Gabriel is a native, zero-crash, multimodal **local AI desktop application** and **inference engine** written in Rust. It serves as a desktop app powered by a React + Tauri v2 frontend ("Aurora Glass" UI) and a bare-metal Rust core running on Hugging Face Candle. Gabriel provides OpenAI-compatible inference entirely on your local machine with zero telemetry, zero cloud dependencies, and a hardware-aware resource governor that structurally prevents CUDA out-of-memory (OOM) crashes.
+**Run LLM chat, image diffusion, and speech synthesis concurrently on consumer GPUs (including 8 GB VRAM cards) without CUDA OOM crashes or Python runtime bloat.**
 
-It runs both as a desktop app and as a headless server exposing standard OpenAI REST endpoints (`/v1/chat/completions`, `/v1/images/generations`, `/v1/audio/speech`), allowing any OpenAI SDK, LangChain pipeline, or `curl` script to drive it. Beyond the OpenAI surface, a management API (`/v1/models/*`, `/v1/telemetry`, `/v1/config`, `/v1/system/*`) lets the UI — or any HTTP client — load/offload models, read live telemetry, hot-edit the engine governor, and tail engine events. The frontend consumes this API directly (`src/api/`), so the same UI runs identically in the Tauri webview and in a plain browser, with CORS restricted to the known frontend origins.
+Gabriel is a native, local-first **AI desktop application** and **OpenAI-compatible inference engine** written in pure Rust. It pairs a **React + Tauri v2** frontend (*"Aurora Glass"* UI) with a bare-metal **Axum + Hugging Face Candle + Sherpa-ONNX** core governed by a hardware-aware VRAM pager and memory-bandwidth scheduler.
+
+It runs both as a desktop studio and as a headless local server exposing standard OpenAI REST endpoints (`/v1/chat/completions`, `/v1/images/generations`, `/v1/audio/speech`), alongside a full management, telemetry, and local workspace storage API (`/v1/models/*`, `/v1/telemetry`, `/v1/config`, `/v1/storage/*`, `/v1/system/*`).
+
+<!--
+  Tip before posting to r/rust or r/LocalLLaMA:
+  Drop 2-3 screenshots or a short screen recording here showing:
+  1. Chat + Live Telemetry (VRAM/GPU/Bandwidth)
+  2. Image Studio (single-image stage + history switcher + editable folder path)
+  3. Voice Studio (waveform + persistent WAV history)
+-->
 
 ---
 
-## 🎨 Studio UI & Design System
+## Why Gabriel?
 
-The frontend is built with a bespoke **"Aurora Glass"** design system inspired by modern macOS, visionOS, and Linear:
+Most local AI tools either wrap `llama.cpp` for text only, or rely on heavy Python stacks that crash with `CUDA out of memory` the moment you run chat and image diffusion side by side. Gabriel focuses on **predictable systems engineering** for constrained consumer hardware:
 
-* **Soft Matte Glass:** Heavy background blurs (`blur-40px`, `saturate-150%`), sheer surfaces, and light-catching borders.
-* **Dynamic Aurora Motion:** Subtle ambient gradients inside sidebars, popups, and active chat surfaces.
-* **Typography:** Driven by **DM Sans** for a modern geometric hierarchy.
-* **True Dual Themes:**
-* *Light Mode:* Translucent off-white glass with gray borders and soft pastel aurora accents.
-* *Dark Mode:* Deep charcoal base (`#0a0a0a`), vibrant accent colors, and dark glass surfaces.
+* **Zero-Python Multimodal Core:** Candle (GGUF LLMs + LCM diffusion) and Sherpa-ONNX (Piper / VITS / Kokoro TTS) behind a single Rust binary.
+* **Structural OOM Prevention:** A real-time NVML/Metal `MemoryPager` enforces VRAM watermarks, reconciles measured CUDA allocation deltas, and transparently offloads idle models to system RAM via LRU eviction.
+* **RAII Active-Job Pinning (`JobGuard`):** Models serving in-flight streams or diffusion runs are pinned and skipped by eviction sweeps, with execute-time revalidation to close concurrency races.
+* **Memory-Bandwidth Governor:** An exponential moving average (EMA) of NVML memory-controller utilization inserts proportional step pauses (up to 250 ms) into background diffusion when the bus runs hot — interactive chat token streams are strictly preemptive and never throttled.
+* **Editable 3-Folder Local Workspace:** Chat sessions (`llm_blobs`), generated PNGs (`images`), and synthesized WAVs (`tts`) persist directly to user-visible, hot-editable local directories with `.meta.json` sidecars — no opaque databases or volatile `localStorage`.
+* **Deterministic, GPU-Free Test Suite:** Trait-abstracted backends with deterministic stubs power dedicated functionality, 32-way SSE stress, failure-injection, bandwidth-sharing, and security test suites.
 
-### Live-Engine Wiring
+---
 
-* Every page (**Chat, Home, Models, Image, Voice, Settings, System**) talks to the real engine through the typed client in `src/api/` — mock data was retired.
-* **Chat** streams completions from `POST /v1/chat/completions` and persists sessions to `localStorage` (`src/lib/sessions.ts`, newest-first, capped at 100).
-* **Models** loads/offloads/unloads models via the lifecycle endpoints, including load-by-ID for custom weights.
-* **Settings** reads and hot-applies governor config via `GET`/`PUT /v1/config`.
-* **System** polls `GET /v1/telemetry` (`useTelemetry`, 1.5–2 s cadence), `GET /health`, `GET /v1/system/processes`, and tails `GET /v1/system/events` for a live activity feed.
-* The legacy `RightPanel` layout component was removed in favor of the full-width page surfaces.
+## 🎨 Studio UI ("Aurora Glass")
 
+Built with React, TypeScript, Tailwind CSS, and Tauri v2:
 
+* **Soft Matte Glass & Dual Themes:** Translucent surfaces (`blur-40px`, `saturate-150%`), subtle ambient aurora gradients, **DM Sans** typography, and full Light/Dark mode support.
+* **Direct Engine Wiring:** Every page (**Home, Chat, Image, Voice, Models, Settings, System**) talks directly to the Axum engine via a typed HTTP client (`src/api/`), so the UI runs identically in the Tauri webview and a plain browser (with CORS restricted to known frontend origins).
+* **Inline Workspace Path Bar (`StoragePathBar`):** View and edit the active disk folder for Chats, Images, and TTS directly from each tab's header, with immediate reload and full CRUD (list, serve, create, delete).
+* **Focused Media UX:** The Image tab uses a clean single-image stage with a sidebar history switcher; the Voice tab pairs a bar-wave visualizer with persistent WAV playback across restarts.
 
 ### Global Keyboard Shortcuts
 
@@ -34,10 +44,10 @@ The frontend is built with a bespoke **"Aurora Glass"** design system inspired b
 | --- | --- | --- |
 | `Ctrl + K` | Open Command Palette / Global Search | Global |
 | `Ctrl + N` | New Chat Session | Global |
-| `Ctrl + T` | Toggle Light/Dark Theme | Global |
+| `Ctrl + T` | Toggle Light / Dark Theme | Global |
 | `Ctrl + ,` | Open Settings & Engine Governor | Global |
-| `Ctrl + Enter` | Send Prompt | Chat Context |
-| `Ctrl + .` | Stop / Abort Generation | Chat Context |
+| `Ctrl + Enter` | Send Prompt | Chat |
+| `Ctrl + .` | Stop / Abort Generation | Chat |
 
 ---
 
@@ -45,125 +55,77 @@ The frontend is built with a bespoke **"Aurora Glass"** design system inspired b
 
 | Capability | Detail |
 | --- | --- |
-| **LLM Chat Streaming** | `POST /v1/chat/completions` with SSE token streaming or buffered JSON. Interactive priority (`-1`) strictly preempts background tasks. Real model: `Qwen2.5-3B-Instruct` Q4_K_M via Candle (~1.9 GB).
-
- |
-| **Image Generation** | `POST /v1/images/generations` task-queued base64 PNG response. Real model: `DreamShaper-8-LCM` (4-step default, tiled VAE). Swappable LCM / DDIM / Euler-Ancestral schedulers.
-
- |
-| **Speech Synthesis** | `POST /v1/audio/speech` outputting WAV audio with voice mapping (`alloy`→speaker 0, `nova`→1, `onyx`→2, `shimmer`→3) and dynamic amplitude visualizer. Real model: Sherpa-ONNX (Piper / VITS / Kokoro ONNX).
-
- |
-| **Model Registry & Pager** | `GET /v1/models` tracks active residency and VRAM status. Automatically demotes idle models GPU ➔ System RAM when usage crosses watermarks.
-
- |
-| **Bandwidth Governor** | Smooths NVML memory-controller utilization and inserts backoff into background diffusion steps when the bus runs hot; interactive chat streaming is never throttled.
-
- |
-| **Priority Scheduler** | Two-lane biased channel select where interactive jobs (priority `-1`) strictly preempt background jobs (priority `0`).
-
- |
-| **Slot Pool & Pins** | Count-based `max_loaded_models` cap with deterministic LRU eviction. Models with in-flight jobs are pinned via `JobGuard` RAII and skipped during eviction sweeps.
-
- |
-| **Live Telemetry & IPC** | Real-time monitoring of CPU, GPU, RAM, VRAM budget ledgers, and per-model idle times via NVML/sysinfo and strongly typed Tauri IPC commands. GPU samples now include **temperature, power draw, and driver version**; `GET /v1/telemetry` mirrors the `get_telemetry` IPC command over HTTP. |
-
-| **Model Lifecycle API** | `POST /v1/models/load`, `/v1/models/offload`, `/v1/models/unload` drive residency from anywhere; `GET /v1/models/in_use` (and the `active_jobs` / `in_use` fields on every model) report which models are serving jobs right now. |
-
-| **Hot-Applicable Config API** | `GET`/`PUT /v1/config` validates, hot-applies, and persists governor settings to disk, reporting construction-time fields (host, port, queue capacity, …) in `restart_required`. |
-
-| **Engine Event Log** | A 500-entry ring buffer (`core/events.rs`) records model loads/offloads, scheduler rejections, and stream failures; `GET /v1/system/events?after=<seq>` tails it incrementally for the UI activity feed. |
-
-| **CORS-Sandboxed HTTP** | The Axum server grants browser access only to the known frontend origins (`localhost:5173/4173`, `tauri://localhost`), keeping the engine bound to `127.0.0.1`. |
-
+| **LLM Chat Streaming** | `POST /v1/chat/completions` with SSE token streaming or buffered JSON. Interactive priority (`-1`) strictly preempts background tasks. Default real model: `Qwen2.5-3B-Instruct` Q4_K_M via Candle (~1.9 GB). |
+| **Image Generation** | `POST /v1/images/generations` with task-queued PNG output and automatic disk persistence. Default real model: `DreamShaper-8-LCM` (4-step default, tiled GPU VAE, swappable LCM / DDIM / Euler-Ancestral schedulers). |
+| **Speech Synthesis** | `POST /v1/audio/speech` outputting WAV audio with voice mapping (`alloy`→0, `nova`→1, `onyx`→2, `shimmer`→3, plus Kokoro `af_`/`am_`/`bf_` presets) and speed control. Real model: Sherpa-ONNX (Piper / VITS / Kokoro ONNX). |
+| **Persistent Workspace** | `GET`/`PUT /v1/storage/paths` and `/v1/storage/{llm,images,tts}` manage three user-editable directories (`llm_blobs`, `images`, `tts`) with automatic `.meta.json` sidecars and static file serving. |
+| **Model Registry & Pager** | `GET /v1/models` tracks active residency and VRAM ledgers. Automatically demotes idle models GPU ➔ System RAM when usage crosses watermarks. |
+| **Bandwidth Governor** | Smooths NVML memory-controller utilization and yields background diffusion steps under bus contention while keeping interactive chat unthrottled. |
+| **Priority Scheduler** | Two-lane biased channel select (`tokio::select! biased`) where interactive jobs (`-1`) strictly preempt background jobs (`0`). |
+| **Slot Pool & Pins** | Count-based `max_loaded_models` cap with deterministic LRU eviction and `JobGuard` RAII pinning. |
+| **Live Telemetry & Events** | Real-time CPU, GPU (temperature, power draw, driver version), RAM, and VRAM snapshots via NVML/Metal/sysinfo (`GET /v1/telemetry` & Tauri IPC), plus a 500-entry ring buffer (`GET /v1/system/events?after=<seq>`). |
+| **Hot-Applicable Config** | `GET`/`PUT /v1/config` validates, hot-applies, and persists governor settings to `~/.config/gabriel/config.json`, reporting construction-time fields in `restart_required`. |
 
 ---
 
-## 🛡️ Core Guarantees & Hardware Hardening
+## 🛡️ Hardware Hardening & Core Guarantees
 
-Every model carries a VRAM budget. Before execution touches the GPU, the memory pager:
+Before any inference job touches the GPU, the `MemoryPager` runs admission control:
 
-1. **Reads Utilization:** Queries NVML (Linux/Windows) or Metal (macOS) in real time.
-
-
-2. **Admission Control:** Rejects requests if projected footprint crosses the high watermark (default **85%** of VRAM) with a typed `VramExhausted` error rather than allowing CUDA OOM kills.
-
-
-3. **Transparent Offloading:** Evicts least-recently-used (LRU) idle models to system RAM under memory pressure, restoring them transparently on demand.
-
-
-4. **Software Graceful Degradation:** Bypasses budget checks if GPU VRAM is untracked (0 bytes reported), allowing the engine to continue running.
-
-
-
-### Key Hardening Advancements
-
-* **Active-Job Pinning (`JobGuard` RAII):** Increments `Registry::active_jobs` on job start and decrements on drop. All LRU eviction selectors skip entries with `active_jobs > 0`, ensuring long streams or diffusion runs are never paged out mid-execution.
-
-
-* **Execute-Time Revalidation:** Re-checks model residency immediately before job execution to close races with concurrent LRU sweeps.
-
-
-* **No Double-Counting:** `load_model` reconciles measured CUDA allocation deltas (`admit(measured - spec)`) instead of stacking redundant budget charges.
-
-
-* **Memory-Bandwidth Sharing:** An exponential moving average (EMA) of NVML memory-controller utilization triggers proportional step pauses (up to 250ms) for background diffusion when bus utilization exceeds 80%. Interactive token streams are exempt by construction.
-
-
+1. **Real-Time Utilization:** Queries NVML (Linux/Windows) or Metal (macOS) for current VRAM usage.
+2. **Admission Control:** Rejects requests if projected footprint crosses `vram_high_watermark` (default **85%**) with a typed `VramExhausted` error instead of allowing CUDA OOM kills.
+3. **Transparent Offloading:** Evicts least-recently-used (LRU) idle models to system RAM under pressure and restores them on demand.
+4. **No Double-Counting:** `load_model` reconciles measured CUDA allocation deltas (`admit(measured - spec)`) rather than stacking redundant budget charges.
+5. **Graceful Degradation:** Bypasses budget checks if GPU VRAM is untracked (0 bytes reported), allowing CPU/stub execution to continue cleanly.
 
 ---
 
 ## 🏗️ Architecture
 
-Gabriel uses a **React + Tauri v2** architecture communicating with a pure **Rust Core**:
-
-```
-React UI (Tauri WebView / Aurora Glass)
-        │  invoke()                          ▲ telemetry events
+```text
+React UI (Tauri v2 WebView / Aurora Glass)
+        │  HTTP (src/api/) & invoke()         ▲ telemetry & events
         ▼                                     │
 ┌────────────────────────── src-tauri ────────┴─────────────────────────┐
 │  ipc/commands.rs          load_model / unload_model / offload_model   │
 │                           get_telemetry / list_loaded_models          │
 │                                      │                                │
 │                               core/engine.rs  ◄── EngineState (Arc)   │
-│                            ┌──────────┼────────────┐                  │
-│                 core/scheduler.rs  core/pager.rs  core/registry.rs    │
-│                 interactive lane  VRAM budget +   residency table     │
-│                 (biased select)   LRU offloading  (+active_jobs pins) │
-│                            └──────────┬────────────┘                  │
+│                     ┌────────────────┼────────────────┐               │
+│          core/scheduler.rs     core/pager.rs    core/storage.rs       │
+│          two-lane biased      VRAM budget +     3-folder workspace    │
+│          priority queue       LRU + JobGuard    (llm / images / tts)  │
+│                     └────────────────┬────────────────┘               │
 │                    inference/ (TextBackend · ImageBackend ·           │
 │                               SpeechBackend traits → factory)         │
-│                     real: Candle LLM · DreamShaper-8-LCM · Sherpa-ONNX TTS │
-│                     stub backends when features are off               │
+│                     real: Candle LLM · DreamShaper-8-LCM · Sherpa TTS │
+│                     stub backends when GPU/TTS features are off       │
 │                                      │                                │
 │  api/  axum @ 127.0.0.1:8080 ────────┘                                │
-│  /v1/chat/completions (SSE)  /v1/images/generations                   │
-│  /v1/audio/speech            /v1/models       /health                 │
-│  /v1/models/{in_use,load,offload,unload}   /v1/telemetry              │
-│  /v1/config (GET/PUT)        /v1/system/{processes,events}            │
+│  /v1/chat/completions (SSE)  /v1/images/generations  /v1/audio/speech │
+│  /v1/models/{,in_use,load,offload,unload}            /v1/telemetry    │
+│  /v1/storage/{paths,llm,images,tts}                  /v1/config       │
+│  /v1/system/{processes,events}                       /health          │
 └───────────────────────────────────────────────────────────────────────┘
-```[cite: 1]
-
-The React frontend talks to this server through a typed client (`src/api/`), polling telemetry (`useTelemetry`) and health, tailing engine events, and streaming chat completions — mock data was replaced with live engine responses across every page.
+```
 
 ### Module Map
 
-
-```
-
+```text
 src-tauri/src/
-├── lib.rs               Tauri builder wiring: state management, server spawn, command registration
-├── error.rs             GabrielError — unified error mapping for IPC (serde) and HTTP
+├── lib.rs               Tauri builder wiring: state init, server spawn, IPC registration
+├── error.rs             GabrielError — unified typed error mapping for IPC and HTTP
 ├── types/
-│   ├── openai.rs        Request/response DTOs for OpenAI wire format
+│   ├── openai.rs        OpenAI-compatible request/response DTOs
 │   ├── ipc.rs           ModelSpec, ModelStatus, Residency, TelemetrySnapshot
 │   └── jobs.rs          Job envelope, Priority, ChatEvent, GenParams
 ├── core/
-│   ├── engine.rs        EngineState: orchestration, admission, job execution (+JobGuard pinning)
-│   ├── scheduler.rs     Two-lane mpsc queues + dispatcher (tokio::select! biased)
+│   ├── engine.rs        EngineState: orchestration, admission, execution (+JobGuard)
+│   ├── scheduler.rs     Two-lane mpsc queues + biased dispatcher
 │   ├── pager.rs         MemoryPager: admit(), maintenance pass, VRAM ledger
 │   ├── bandwidth.rs     BandwidthGovernor: EMA of NVML memory-controller utilization
-│   ├── events.rs         EventLog: 500-entry ring buffer of engine lifecycle events
+│   ├── storage.rs       Persistent workspace manager (llm_blobs, images, tts + sidecars)
+│   ├── events.rs        EventLog: 500-entry ring buffer of engine lifecycle events
 │   └── registry.rs      Model residency table with LRU tracking + active_jobs pins
 ├── inference/
 │   ├── mod.rs           Backend traits + BackendFactory
@@ -171,44 +133,37 @@ src-tauri/src/
 │   ├── image/           DreamShaper backend, tiled GPU VAE decode, swappable schedulers
 │   ├── candle_backend.rs Candle Qwen2.5-3B GGUF text backend (CUDA)
 │   ├── tts_sherpa.rs    SherpaSpeechBackend (sherpa-onnx VITS/Kokoro ONNX, WAV)
-│   └── stub.rs          Deterministic stub engines used by tests/dev
+│   └── stub.rs          Deterministic stub engines for GPU-free tests/dev
 ├── api/
 │   ├── router.rs        Axum routing table + CORS layer (frontend origins only)
-│   └── routes/          chat.rs (SSE) · images.rs · speech.rs · models_list.rs
-│                        models_manage.rs (load/offload/unload) · health.rs
-│                        config.rs (GET/PUT, validated + persisted)
-│                        telemetry.rs (HTTP mirror of the IPC snapshot)
-│                        system.rs (processes + event tail)
+│   └── routes/          chat.rs · images.rs · speech.rs · storage.rs · models_list.rs
+│                        models_manage.rs · config.rs · telemetry.rs · system.rs · health.rs
 ├── telemetry/
 │   ├── gpu.rs           NVML / Metal / fallback monitors (temp, power, driver)
 │   └── sys.rs           sysinfo-based RAM/CPU sampler
-└── ipc/commands.rs      #[tauri::command] handlers (incl. list_models_in_use)
+└── ipc/commands.rs      #[tauri::command] handlers
 
 src/
-├── api/                 Typed HTTP client for the engine (client.ts + endpoint wrappers)
+├── api/                 Typed HTTP client (client.ts, storage.ts, endpoint wrappers)
 ├── types/               api.ts · telemetry.ts — shared request/response types
-├── hooks/               useTelemetry (polls /v1/telemetry) · useTheme · useGlobalShortcuts
-├── lib/sessions.ts      Chat session persistence (localStorage, newest-first)
+├── hooks/               useTelemetry · useTheme · useGlobalShortcuts
 ├── pages/               Chat · Home · Image · Models · Settings · System · Voice
-└── components/          Aurora Glass layout (Sidebar, SystemMonitor, …)
-
-```[cite: 1]
+└── components/shared/   Aurora Glass primitives (StoragePathBar, ModelBadge, Select, …)
+```
 
 ---
 
-## 📦 Real Weights
+## 📦 Default Real Weights
 
-| Modality | Model ID | Source Repo | Notes |
-|---|---|---|---|
-| **LLM** | `qwen2.5-3b-instruct` | `Qwen/Qwen2.5-3B-Instruct-GGUF` | Candle GGUF on CUDA, measured VRAM delta[cite: 1] |
-| **Image** | `dreamshaper-8` | `Lykon/dreamshaper-8-lcm` | SD 1.5 layout, FP16 UNet on GPU, tiled VAE, 4-step LCM[cite: 1] |
-| **Speech** | `sherpa-tts` | Local Sherpa-ONNX model folder (`~/.local/share/gabriel/models/tts`) | Piper / VITS / Kokoro ONNX via sherpa-onnx, WAV[cite: 1] |
+| Modality | Model ID | Source | Notes |
+| --- | --- | --- | --- |
+| **LLM** | `qwen2.5-3b-instruct` | `Qwen/Qwen2.5-3B-Instruct-GGUF` | Candle GGUF on CUDA, measured VRAM delta |
+| **Image** | `dreamshaper-8` | `Lykon/dreamshaper-8-lcm` | SD 1.5 layout, FP16 UNet on GPU, tiled VAE, 4-step LCM |
+| **Speech** | `sherpa-tts` | `~/.local/share/gabriel/models/tts` | Piper / VITS / Kokoro ONNX via `sherpa-onnx`, WAV output |
 
 ---
 
 ## 📡 API Reference
-
-Endpoints match OpenAI wire specifications[cite: 1]:
 
 ```bash
 # Chat (SSE Streaming)
@@ -216,27 +171,30 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen2.5-3b-instruct","messages":[{"role":"user","content":"Hello!"}],"stream":true}'
 
-# Image Generation
+# Image Generation (persists PNG + .meta.json to image_dir)
 curl http://127.0.0.1:8080/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"prompt":"A futuristic obsidian city under an aurora","size":"512x512"}'
+  -d '{"model":"dreamshaper-8","prompt":"A futuristic obsidian city under an aurora","size":"512x512"}'
 
-# Speech Synthesis
+# Speech Synthesis (persists WAV + .meta.json to tts_dir)
 curl http://127.0.0.1:8080/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"sherpa-tts","input":"Gabriel online","voice":"nova"}' -o out.wav
+  -d '{"model":"sherpa-tts","input":"Gabriel online","voice":"af_sarah","speed":1.0}' -o out.wav
 
-# Model Registry Telemetry
+# Local Workspace Storage (paths & artifact CRUD)
+curl http://127.0.0.1:8080/v1/storage/paths
+curl -X PUT http://127.0.0.1:8080/v1/storage/paths \
+  -H 'Content-Type: application/json' \
+  -d '{"image_dir":"/path/to/my/images"}'
+curl http://127.0.0.1:8080/v1/storage/llm
+curl http://127.0.0.1:8080/v1/storage/images
+curl http://127.0.0.1:8080/v1/storage/tts
+
+# Model Lifecycle & Telemetry
 curl http://127.0.0.1:8080/v1/models
-
-# Live Telemetry Snapshot (GPU temp/power/driver, VRAM, CPU, RAM)
-curl http://127.0.0.1:8080/v1/telemetry
-
-# Models currently serving jobs (active_jobs > 0)
 curl http://127.0.0.1:8080/v1/models/in_use
-
-# Model lifecycle: load / offload / unload
-curl http://127.0.0.1:8080/v1/models/load \
+curl http://127.0.0.1:8080/v1/telemetry
+curl -X POST http://127.0.0.1:8080/v1/models/load \
   -H 'Content-Type: application/json' \
   -d '{"model_id":"qwen2.5-3b-instruct","model_type":"text"}'
 curl -X POST http://127.0.0.1:8080/v1/models/offload \
@@ -244,67 +202,68 @@ curl -X POST http://127.0.0.1:8080/v1/models/offload \
 curl -X POST http://127.0.0.1:8080/v1/models/unload \
   -H 'Content-Type: application/json' -d '{"model_id":"qwen2.5-3b-instruct"}'
 
-# Engine governor config — read and hot-apply (validated + persisted to disk)
+# Governor Config (validated, hot-applied, persisted to disk)
 curl http://127.0.0.1:8080/v1/config
 curl -X PUT http://127.0.0.1:8080/v1/config \
   -H 'Content-Type: application/json' \
   -d '{"vram_high_watermark":0.85,"max_loaded_models":4}'
 
-# System: running processes + incremental engine event tail
+# System Processes & Incremental Event Tail
 curl http://127.0.0.1:8080/v1/system/processes
 curl 'http://127.0.0.1:8080/v1/system/events?after=0'
-```[cite: 1]
-
-`PUT /v1/config` responds with the applied config plus a `restart_required` array listing construction-time fields (`host`, `port`, `queue_capacity`, `pager_poll_interval`, `max_concurrent_image_jobs`); everything else — watermarks, residency cap, idle offload timeout, bandwidth ceiling/yield — hot-applies immediately.
+```
 
 ---
 
 ## ⚙️ Configuration
 
-Defaults live in `core::EngineConfig`[cite: 1]:
+Config is loaded from `~/.config/gabriel/config.json` on startup and persisted automatically on every accepted `PUT /v1/config` or `PUT /v1/storage/paths` update:
 
 ```rust
 EngineConfig {
     host: "127.0.0.1".into(),
     port: 8080,
-    vram_high_watermark: 0.85,   // Refuse/offload above 85% VRAM
-    vram_low_watermark: 0.70,    // Target usage during eviction
-    idle_offload_after: 120 s,   // Idle timeout before LRU offload
+    vram_high_watermark: 0.85,       // Refuse/offload above 85% VRAM
+    vram_low_watermark: 0.70,        // Target usage during eviction
+    idle_offload_after: 120 s,       // Idle timeout before LRU offload
     pager_poll_interval: 2 s,
-    queue_capacity: 256,         // Capacity per scheduler lane
+    queue_capacity: 256,             // Capacity per scheduler lane
     max_concurrent_image_jobs: 4,
-    auto_load_on_request: false, 
+    auto_load_on_request: false,
     bandwidth_ceiling_percent: 80.0, // Bus utilization threshold for yield backoff
-    max_bandwidth_yield: 250 ms, // Max sleep duration per denoising step
-    max_loaded_models: 4,        // Residency cap
+    max_bandwidth_yield: 250 ms,     // Max sleep per denoising step
+    max_loaded_models: 4,            // Residency cap
+    llm_dir: "~/.local/share/gabriel/workspace/llm_blobs",
+    image_dir: "~/.local/share/gabriel/workspace/images",
+    tts_dir: "~/.local/share/gabriel/workspace/tts",
 }
-```[cite: 1]
+```
 
-**Persistence & hot-apply:** Config is no longer compile-time only. `EngineConfig::load()` reads `~/.config/gabriel/config.json` on startup (falling back to defaults when missing or malformed), and `EngineConfig::save()` writes it back after every accepted change. The Settings page edits this live through `GET`/`PUT /v1/config`, which runs `EngineConfigDto::validate()` (watermark ordering, port ranges, bandwidth ceiling bounds, …) before applying. Governor knobs — watermarks, residency cap, idle offload timeout, bandwidth ceiling/yield, auto-load — hot-apply to the running engine; binding/queue/poller fields are reported as `restart_required`.
+Governor knobs and workspace paths hot-apply immediately; construction-time fields (`host`, `port`, `queue_capacity`, `pager_poll_interval`, `max_concurrent_image_jobs`) are returned in `restart_required`.
 
 ---
 
 ## 🚀 Building & Running
 
 ### Prerequisites
-- **Bun** (v1.1+) — frontend package manager & scripts (`pnpm`/npm also work for plain Vite, but lockfile and Tauri hooks assume Bun)
-- **Node.js** runtime compatibility (v18+) for Vite
-- **Rust 1.85+** (`rustup update stable`)[cite: 1]
-- **Tauri v2 Dependencies:**
-  - *Linux:* `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`[cite: 1]
-  - *macOS:* Xcode Command Line Tools[cite: 1]
-  - *Windows:* WebView2 + MSVC Build Tools[cite: 1]
-- **System Speech Models** (for `tts-sherpa`): a Sherpa-ONNX TTS model folder (Piper / VITS / Kokoro ONNX) under `~/.local/share/gabriel/models/tts`[cite: 1]
-- **Optional (GPU Acceleration):** NVIDIA CUDA Toolkit (for `candle-cuda` feature)[cite: 1]
+
+* **Bun** (v1.1+) & **Node.js** (v18+)
+* **Rust 1.85+** (`rustup update stable`)
+* **Tauri v2 System Dependencies:**
+  * *Linux:* `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+  * *macOS:* Xcode Command Line Tools
+  * *Windows:* WebView2 + MSVC Build Tools
+* **Optional (GPU Acceleration):** NVIDIA CUDA Toolkit (for `candle-cuda`)
+* **Optional (Local Speech):** A Sherpa-ONNX TTS model folder (Piper / VITS / Kokoro ONNX) under `~/.local/share/gabriel/models/tts`
 
 ### Feature Flags
 
 | Feature | Default | Purpose |
-|---|---|---|
-| `nvml` | Yes | NVML-backed VRAM/GPU telemetry (Linux, Windows)[cite: 1] |
-| `metal` | No | Metal-backed telemetry (macOS)[cite: 1] |
-| `candle-cuda` | Yes | Candle/CUDA backend for Qwen LLM & DreamShaper Image Gen[cite: 1] |
-| `tts-sherpa` | Yes | Sherpa-ONNX speech backend (Piper / VITS / Kokoro ONNX)[cite: 1] |
+| --- | --- | --- |
+| `nvml` | Yes | NVML-backed VRAM/GPU telemetry (Linux, Windows) |
+| `metal` | No | Metal-backed telemetry (macOS) |
+| `candle-cuda` | Yes | Candle/CUDA backend for Qwen LLM & DreamShaper diffusion |
+| `tts-sherpa` | Yes | Sherpa-ONNX speech backend (Piper / VITS / Kokoro ONNX) |
 
 ### Development Commands
 
@@ -312,70 +271,47 @@ EngineConfig {
 # Install frontend dependencies
 bun install
 
+# Launch full desktop studio (React + Tauri v2)
+bun run tauri dev
+
 # Frontend-only dev server (Vite @ http://localhost:5173)
 bun run dev
 
-# Launch full desktop shell (React + Tauri; runs `bun run dev` first)
-bun run tauri dev
+# Fast Rust check & clippy (zero-warning policy)
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
-# Fast type-check of backend workspace
-cargo check
+# Run standalone server with deterministic stubs (no GPU required)
+cargo run --manifest-path src-tauri/Cargo.toml --example smoke_server
 
-# Launch full desktop shell via Cargo (same effect as `bun run tauri dev`)
-cargo tauri dev
+# Run full test suite (stubs, zero GPU required)
+cargo test --manifest-path src-tauri/Cargo.toml
 
-# Run standalone backend server with deterministic stubs (No GPU needed)
-cargo run --example smoke_server
-
-# Run real multimodal pipeline (Requires CUDA + tts-sherpa + local TTS model)
-cargo run --example real_showcase --features tts-sherpa
-
-# Run full default test suite (Stubs, zero GPU required)
-cargo test
-
-# Run clippy (Zero-warning policy)
-cargo clippy --all-targets
-
-# Compile production release build
-cargo build --release
-
+# Production release build
+cargo build --manifest-path src-tauri/Cargo.toml --release
 ```
 
-The UI reaches the engine at `http://127.0.0.1:8080` by default; set `VITE_GABRIEL_API` to point the frontend elsewhere. `tauri.conf.json` wires `beforeDevCommand`/`beforeBuildCommand` to Bun and the dev server to `http://localhost:5173`.
+Set `VITE_GABRIEL_API` if pointing the frontend at a non-default engine address (defaults to `http://127.0.0.1:8080`).
 
 ---
 
 ## 🧪 Testing Suite
 
-The testing suite verifies engine stability across multiple specialized isolation suites:
-
 | Suite | File | Coverage |
 | --- | --- | --- |
-| **Functionality** | `tests/api_test.rs` | SSE streaming, buffered chat, base64 image PNGs, WAV output, model registry, model load/offload/unload lifecycle, `GET/PUT /v1/config` round-trip + validation + `restart_required`, telemetry snapshot, event tail, processes list, health, CORS preflight grants only frontend origins
-
- |
-| **Stress** | `tests/stress_test.rs` | 32-way SSE token streams, mixed loads, 50 load/unload cycles, priority timing
-
- |
-| **Failure Management** | `tests/failure_test.rs` | Disconnects, unloads during active streaming, OOM rejections & recovery, backpressure
-
- |
+| **Functionality** | `tests/api_test.rs` | SSE streaming, buffered chat, PNG & WAV output, model lifecycle, config round-trip + validation, telemetry, event tail, CORS |
+| **Stress** | `tests/stress_test.rs` | 32-way SSE token streams, mixed loads, 50 load/unload cycles, priority timing |
+| **Failure Management** | `tests/failure_test.rs` | Client disconnects, unloads during active streams, OOM rejections & recovery, backpressure |
 | **Bandwidth & Sharing** | `tests/bandwidth_test.rs` | EMA math, diffusion step pauses under pressure, chat stream immunity, slot pool rejections |
-| **Security** | `tests/security_test.rs` | Malformed JSON, >2MB body caps, input length limits, parameter clamping |
+| **Security** | `tests/security_test.rs` | Malformed JSON, >2 MB body caps, input length limits, parameter clamping |
 
 ---
 
 ## 🤝 Contributing
 
-Pull requests are welcome! Rules to maintain engine predictability:
+Pull requests are welcome. To keep the engine predictable:
 
-1. **Zero-warning policy:** `cargo clippy --all-targets` must pass without warnings.
-
-
-2. **No locks across `.await`:** Parking-lot guards must be dropped before suspension points.
-
-
-3. **Test-first additions:** New features or bug fixes require a corresponding test in the test suite.
-
-
-4. **Typed errors:** Extend `GabrielError` in `error.rs` rather than stringifying errors.
+1. **Zero-warning policy:** `cargo clippy --all-targets` must pass cleanly.
+2. **No locks across `.await`:** Drop `parking_lot` guards before any suspension point.
+3. **Test-first additions:** New features and bug fixes require a corresponding test.
+4. **Typed errors:** Extend `GabrielError` in `error.rs` instead of stringifying errors.
