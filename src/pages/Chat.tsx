@@ -508,7 +508,7 @@ export const Chat: FC = () => {
                 </div>
 
                 {/* Session Real-time Speed */}
-                <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
+                <div className="space-y-3 pt-2 border-t border-[var(--color-border)]">
                   <div className="font-bold text-text-primary flex items-center gap-1.5">
                     <Zap size={14} className="text-secondary" />
                     Inference Telemetry
