@@ -288,17 +288,18 @@ impl MemoryPager {
     }
 
     pub fn admit(&self, required_bytes: u64) -> Result<()> {
-        let gpu_sample = self.telemetry.gpu_sample();
+        const FALLBACK_VRAM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
-        // If GPU VRAM is untracked (0 bytes), bypass VRAM budget enforcement
-        if gpu_sample.total_bytes == 0 {
-            self.charge(required_bytes);
-            return Ok(());
-        }
+        let gpu_sample = self.telemetry.gpu_sample();
+        let effective_total = if gpu_sample.total_bytes > 0 {
+            gpu_sample.total_bytes
+        } else {
+            FALLBACK_VRAM_BYTES
+        };
 
         let limit = {
             let cfg = self.config.read();
-            (gpu_sample.total_bytes as f64 * cfg.high_watermark) as u64
+            (effective_total as f64 * cfg.high_watermark) as u64
         };
         let current_resident = self.engine_resident_bytes();
         let available = limit.saturating_sub(current_resident);

@@ -1,12 +1,11 @@
-use std::time::Duration;
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use gabriel_lib::api::router::build_router;
-use gabriel_lib::core::{scheduler::Scheduler, EngineConfig};
 use gabriel_lib::core::engine::EngineState;
+use gabriel_lib::core::{EngineConfig, scheduler::Scheduler};
 use gabriel_lib::types::{Job, JobKind, ModelType, Priority};
 use serde_json::json;
+use std::time::Duration;
 use tower::ServiceExt;
 
 fn engine() -> EngineState {
